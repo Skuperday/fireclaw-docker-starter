@@ -1,0 +1,125 @@
+name: fireclaw
+
+x-firecrawl-env: &firecrawl-env
+  HOST: "0.0.0.0"
+  PORT: 3002
+  ENV: local
+  USE_DB_AUTHENTICATION: ${USE_DB_AUTHENTICATION:-false}
+  REDIS_URL: redis://redis:6379
+  REDIS_RATE_LIMIT_URL: redis://redis:6379
+  PLAYWRIGHT_MICROSERVICE_URL: http://playwright-service:3000/scrape
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  POSTGRES_DB: ${POSTGRES_DB:-postgres}
+  POSTGRES_HOST: nuq-postgres
+  POSTGRES_PORT: 5432
+  NUQ_RABBITMQ_URL: amqp://rabbitmq:5672
+  NUM_WORKERS_PER_QUEUE: ${NUM_WORKERS_PER_QUEUE:-2}
+  CRAWL_CONCURRENT_REQUESTS: ${CRAWL_CONCURRENT_REQUESTS:-4}
+  MAX_CONCURRENT_JOBS: ${MAX_CONCURRENT_JOBS:-2}
+  BROWSER_POOL_SIZE: ${BROWSER_POOL_SIZE:-2}
+  LOGGING_LEVEL: ${LOGGING_LEVEL:-INFO}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  MODEL_NAME: ${MODEL_NAME:-}
+  MODEL_EMBEDDING_NAME: ${MODEL_EMBEDDING_NAME:-}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
+  TEST_API_KEY: ${FIRECRAWL_API_KEY:-fc-local-dev}
+
+services:
+  fireclaw:
+    image: ghcr.io/firecrawl/firecrawl:latest
+    platform: ${FIRECLAW_PLATFORM:-linux/arm64}
+    container_name: fireclaw
+    restart: unless-stopped
+    command: ["node", "dist/src/harness.js", "--start-docker"]
+    depends_on:
+      redis:
+        condition: service_started
+      playwright-service:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+      nuq-postgres:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${FIRECRAWL_PORT:-3002}:3002"
+    environment:
+      <<: *firecrawl-env
+      INTERNAL_PORT: 3002
+      EXTRACT_WORKER_PORT: 3004
+      WORKER_PORT: 3005
+      HARNESS_STARTUP_TIMEOUT_MS: ${HARNESS_STARTUP_TIMEOUT_MS:-60000}
+    networks:
+      - fireclaw
+
+  playwright-service:
+    image: ghcr.io/firecrawl/playwright-service:latest
+    platform: ${FIRECLAW_PLATFORM:-linux/arm64}
+    container_name: fireclaw-playwright
+    restart: unless-stopped
+    environment:
+      PORT: 3000
+      PROXY_SERVER: ${PROXY_SERVER:-}
+      PROXY_USERNAME: ${PROXY_USERNAME:-}
+      PROXY_PASSWORD: ${PROXY_PASSWORD:-}
+      BLOCK_MEDIA: ${BLOCK_MEDIA:-true}
+      MAX_CONCURRENT_PAGES: ${CRAWL_CONCURRENT_REQUESTS:-4}
+    tmpfs:
+      - /tmp/.cache:noexec,nosuid,size=1g
+    networks:
+      - fireclaw
+
+  redis:
+    image: redis:alpine
+    platform: ${FIRECLAW_PLATFORM:-linux/arm64}
+    container_name: fireclaw-redis
+    restart: unless-stopped
+    command: ["redis-server", "--bind", "0.0.0.0", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - fireclaw
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    platform: ${FIRECLAW_PLATFORM:-linux/arm64}
+    container_name: fireclaw-rabbitmq
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - fireclaw
+
+  nuq-postgres:
+    build:
+      context: ./docker/nuq-postgres
+      args:
+        PG_MAJOR: ${NUQ_POSTGRES_PG_MAJOR:-17}
+    image: fireclaw/nuq-postgres:${FIRECLAW_IMAGE_TAG:-local}
+    platform: ${FIRECLAW_PLATFORM:-linux/arm64}
+    container_name: fireclaw-nuq-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - fireclaw
+
+networks:
+  fireclaw:
+    driver: bridge
+
+volumes:
+  redis-data:
+  rabbitmq-data:
+  postgres-data:
